@@ -652,7 +652,7 @@ export class SessionManager {
         break;
 
       case "message_end": {
-        const ended = ev.message as { role?: string; usage?: PiUsage; provider?: unknown; model?: unknown; responseModel?: unknown } | undefined;
+        const ended = ev.message as { role?: string; stopReason?: unknown; usage?: PiUsage; provider?: unknown; model?: unknown; responseModel?: unknown } | undefined;
         if (ended?.role === "assistant" && s.streaming) {
           // Last chance to correct attribution: some providers only reveal the
           // concrete model once the stream has closed.
@@ -661,6 +661,7 @@ export class SessionManager {
             s.streaming.message.modelID = s.model.modelID;
           }
           this.applyUsage(s.streaming.message, ended.usage);
+          if (typeof ended.stopReason === "string") s.streaming.message.finish = ended.stopReason;
           s.streaming.message.time.completed = Date.now();
           this.emit(dir, { type: "message.updated", properties: { info: s.streaming.message } });
           this.finishStreaming(s);
@@ -889,7 +890,6 @@ export class SessionManager {
       cache: { read: usage.cacheRead ?? 0, write: usage.cacheWrite ?? 0 },
     };
     if (usage.cost?.total !== undefined) msg.cost = usage.cost.total;
-    if (usage.stopReason !== undefined) msg.finish = usage.stopReason;
   }
 }
 
@@ -900,7 +900,6 @@ interface PiUsage {
   cacheRead?: number;
   cacheWrite?: number;
   cost?: { total?: number };
-  stopReason?: string;
 }
 
 /** Human title: `bash: <command>` / `write: <path>`, else the tool name. */

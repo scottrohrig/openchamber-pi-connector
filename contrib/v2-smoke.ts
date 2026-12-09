@@ -78,7 +78,7 @@ class V2Sse {
             const ev = JSON.parse(line.slice(5).trim()) as V2Envelope;
             this.events.push(ev);
             for (const w of [...this.waiters]) {
-              if (w.test(ev)) {
+              if (ev.type === w.type && w.test(ev)) {
                 this.waiters.splice(this.waiters.indexOf(w), 1);
                 clearTimeout(w.timer);
                 w.resolve(ev);
@@ -244,8 +244,8 @@ async function main(): Promise<void> {
     ok("SSE session.text.delta", true);
     await sse.waitFor("session.text.ended", sid, 180_000);
     ok("SSE session.text.ended", true);
-    await sse.waitFor("session.step.ended", sid, 180_000);
-    ok("SSE session.step.ended", true);
+    const ended = await sse.waitFor("session.step.ended", sid, 180_000);
+    ok("SSE session.step.ended marks the final answer as stopped", ended.data.finish === "stop");
     await sse.waitFor("session.execution.succeeded", sid, 30_000);
     ok("SSE session.execution.succeeded", true);
   } catch (err) {
@@ -257,15 +257,18 @@ async function main(): Promise<void> {
   // 4. assistant reply landed in the message list
   console.log("— assistant reply in message list —");
   const deadline = Date.now() + 90_000;
-  let answer = "";
+  type HistoryMessage = { type?: string; finish?: string; content?: Array<{ type?: string; text?: string }> };
+  const historyPath = `/api/session/${encodeURIComponent(sessionId)}/message?order=asc`;
+  const finalAnswer = (messages: HistoryMessage[] | undefined) => messages?.find((m) => m.type === "assistant" && assistantText(m).includes("V2-SMOKE-OK"));
+  let answer: HistoryMessage | undefined;
   while (Date.now() < deadline) {
-    const res = await api<{ data?: Array<{ type?: string; content?: Array<{ type?: string; text?: string }> }> }>(url, `/api/session/${encodeURIComponent(sessionId)}/message?order=asc`);
-    const msgs = res.body.data ?? [];
-    answer = msgs.filter((m) => m.type === "assistant").map((m) => assistantText(m)).join("\n");
-    if (answer.includes("V2-SMOKE-OK")) break;
+    const res = await api<{ data?: HistoryMessage[] }>(url, historyPath);
+    answer = finalAnswer(res.body.data);
+    if (answer) break;
     await sleep(1_000);
   }
-  ok("assistant message contains V2-SMOKE-OK", answer.includes("V2-SMOKE-OK"), answer.slice(0, 160));
+  ok("assistant message contains V2-SMOKE-OK", answer !== undefined);
+  ok("assistant history exposes finish=stop for grouped chat", answer?.finish === "stop");
 
   // 5. remaining minimum-viable routes
   console.log("— remaining routes —");
@@ -298,6 +301,8 @@ async function main(): Promise<void> {
     const sessionPath = `/api/session/${encodeURIComponent(sessionId)}`;
     const restored = await api<{ data?: { id?: string; title?: string } }>(restarted.url, sessionPath);
     ok("client-reserved ID and title survive a restart", restored.status === 200 && restored.body.data?.id === sessionId && restored.body.data.title === "v2 smoke renamed");
+    const history = await api<{ data?: HistoryMessage[] }>(restarted.url, historyPath);
+    ok("reloaded Pi history still exposes finish=stop", finalAnswer(history.body.data)?.finish === "stop");
     const removed = await api<unknown>(restarted.url, sessionPath, { method: "DELETE" });
     ok("DELETE /api/session/:id → 204", removed.status === 204);
     const gone = await api<unknown>(restarted.url, sessionPath);

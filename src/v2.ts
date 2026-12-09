@@ -177,10 +177,26 @@ export function toV2Session(
   return session;
 }
 
+type V2Finish = "stop" | "length" | "tool-calls" | "content-filter" | "error" | "unknown";
+
+function toV2Finish(reason: string): V2Finish {
+  switch (reason) {
+    case "toolUse": return "tool-calls";
+    case "aborted": return "error";
+    case "stop":
+    case "length":
+    case "tool-calls":
+    case "content-filter":
+    case "error": return reason;
+    default: return "unknown";
+  }
+}
+
 export interface V2Message {
   id: string;
   time: { created: number; completed?: number; streamed?: number };
   type: "user" | "assistant";
+  finish?: V2Finish;
   text?: string;
   agent?: string;
   model?: { id: string; providerID: string; variant?: string };
@@ -227,6 +243,8 @@ export function toV2AssistantMessage(info: OCMessageWithParts): V2Message {
   }
   const msg: V2Message = { id: i.id, time: { created: i.time.created }, type: "assistant", content };
   if (i.time.completed !== undefined) msg.time.completed = i.time.completed;
+  // Grouped chat renders final answers only when history marks them as stopped.
+  if (i.finish !== undefined) msg.finish = toV2Finish(i.finish);
   msg.agent = i.mode;
   msg.model = model;
   return msg;
@@ -299,7 +317,7 @@ interface StepState {
   messageID: string;
   agent: string;
   model: { id: string; providerID: string };
-  finish?: string;
+  finish?: V2Finish;
   cost: number;
   tokens: V2Tokens;
   ended: boolean;
@@ -438,6 +456,7 @@ export class V2EventTranslator {
     if (info.role === "user") return []; // the UI inserts user messages optimistically
     const st = this.state(info.sessionID);
     const frames: V2Envelope[] = [];
+    const finish = info.finish === undefined ? undefined : toV2Finish(info.finish);
     const isNew = st.step === undefined || st.step.messageID !== info.id;
     if (isNew) {
       if (st.step && !st.step.ended) frames.push(...this.finalizeStep(directory, st.step));
@@ -451,7 +470,7 @@ export class V2EventTranslator {
         ended: false,
         streamed: false,
       };
-      if (info.finish !== undefined) step.finish = info.finish;
+      if (finish !== undefined) step.finish = finish;
       st.step = step;
       frames.push(
         this.frame(directory, "session.step.started", {
@@ -464,14 +483,13 @@ export class V2EventTranslator {
     } else if (st.step) {
       st.step.cost = info.cost;
       st.step.tokens = info.tokens;
-      if (info.finish !== undefined) st.step.finish = info.finish;
+      if (finish !== undefined) st.step.finish = finish;
       if (!st.step.streamed) {
         st.step.streamed = true;
         frames.push(this.frame(directory, "session.step.streamed", { sessionID: info.sessionID, assistantMessageID: info.id }));
       }
     }
     if (st.step && !st.step.ended && info.time.completed !== undefined) {
-      if (info.finish !== undefined) st.step.finish = info.finish;
       frames.push(...this.finalizeStep(directory, st.step));
     }
     return frames;

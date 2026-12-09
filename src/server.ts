@@ -7,7 +7,7 @@ import { randomUUID } from "node:crypto";
 import { appendFileSync } from "node:fs";
 import { execFile } from "node:child_process";
 import { homedir, tmpdir } from "node:os";
-import { SessionManager } from "./sessions.js";
+import { SessionIdConflictError, SessionManager } from "./sessions.js";
 import { getAgentName, getExposedAgentNames } from "./agent-name.js";
 import { loadCatalog, type Catalog } from "./catalog.js";
 import {
@@ -457,6 +457,18 @@ export class AdapterServer {
       this.json(res, 200, []);
       return;
     }
+    if (path === "/api/plugin" && method === "GET") {
+      // OpenChamber waits for a nonempty plugin list before reading the catalog
+      // or creating a session. The bridge itself is the only built-in backend;
+      // do not advertise OpenCode GUI or plugin RPC support.
+      this.json(res, 200, withLocation([{
+        id: "pi-rpc",
+        source: { type: "builtin" },
+        features: { server: true },
+        state: { status: "active" },
+      }]));
+      return;
+    }
     if (path === "/api/provider" && method === "GET") {
       const cat = await this.catalog();
       this.json(res, 200, withLocation(cat.providers.map((p) => ({ ...p, activation: "enabled" }))));
@@ -567,13 +579,24 @@ export class AdapterServer {
     }
     if (path === "/api/session" && method === "POST") {
       const body = (await this.body(req)) as {
+        id?: string | null;
         title?: string;
         parentID?: string;
         location?: { directory?: string };
       };
+      const id = body.id ?? undefined;
+      if (id !== undefined && (typeof id !== "string" || !/^ses_[A-Za-z0-9_-]{1,128}$/.test(id))) {
+        this.json(res, 400, { name: "InvalidRequestError", data: { message: "invalid session id" } });
+        return;
+      }
       const dir = body.location?.directory ?? directory;
-      const info = await this.sessions.create(dir, body.title, body.parentID);
-      this.json(res, 200, { data: this.v2Session(info) });
+      try {
+        const info = await this.sessions.create(dir, body.title, body.parentID, id);
+        this.json(res, 200, { data: this.v2Session(info) });
+      } catch (err) {
+        if (!(err instanceof SessionIdConflictError)) throw err;
+        this.json(res, 409, { name: "ConflictError", data: { message: err.message } });
+      }
       return;
     }
     if (path === "/api/session/active" && method === "GET") {

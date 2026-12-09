@@ -27,6 +27,8 @@ import type {
 
 export const ADAPTER_VERSION = "0.1.0";
 
+export class SessionIdConflictError extends Error {}
+
 function id(prefix: string): string {
   return `${prefix}_${randomUUID().replaceAll("-", "")}`;
 }
@@ -100,7 +102,7 @@ export class SessionManager {
     this.store = store ?? new SessionStore();
   }
 
-  async create(directory: string, title?: string, parentID?: string): Promise<OCSession> {
+  async create(directory: string, title?: string, parentID?: string, requestedId?: string): Promise<OCSession> {
     const pi = new PiRpcClient({ cwd: directory });
     const state = await pi.command<PiState>({ type: "get_state" });
     if (!state.success || !state.data) {
@@ -109,11 +111,18 @@ export class SessionManager {
     }
 
     const now = Date.now();
-    // Deterministic id derived from pi's session id, so a session keeps the
-    // same OpenChamber id across adapter restarts (create once, restore later).
+    // Newer clients reserve their own IDs; otherwise retain the deterministic
+    // ID used by existing Pi sessions. The registry restores client IDs.
+    if (requestedId !== undefined) {
+      this.ensureAllScanned();
+      if (this.sessions.has(requestedId) || this.store.get(requestedId)) {
+        await pi.dispose();
+        throw new SessionIdConflictError(`session already exists: ${requestedId}`);
+      }
+    }
     const piSessionId = typeof state.data.sessionId === "string" && state.data.sessionId !== "" ? state.data.sessionId : undefined;
     const info: OCSession = {
-      id: piSessionId !== undefined ? ocIdFor(piSessionId) : id("ses"),
+      id: requestedId ?? (piSessionId !== undefined ? ocIdFor(piSessionId) : id("ses")),
       projectID: directory,
       directory,
       title: title ?? "New session",
@@ -502,7 +511,7 @@ export class SessionManager {
   }
 
   private adopt(sc: ScannedSession): ManagedSession {
-    const ocId = ocIdFor(sc.piSessionId);
+    const ocId = this.store.idForPiSession(sc.piSessionId) ?? ocIdFor(sc.piSessionId);
     const reg = this.store.get(ocId);
     const info: OCSession = {
       id: ocId,

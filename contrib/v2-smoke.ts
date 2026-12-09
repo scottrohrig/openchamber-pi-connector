@@ -169,6 +169,9 @@ async function main(): Promise<void> {
   const modelDefault = await api<{ location?: { directory?: string }; data?: { modelID?: string; providerID?: string } | null }>(url, "/api/model/default");
   ok("GET /api/model/default {location,data:Model}", modelDefault.status === 200 && typeof modelDefault.body.location?.directory === "string" && (modelDefault.body.data === null || typeof modelDefault.body.data?.modelID === "string"));
 
+  const plugins = await api<{ location?: { directory?: string }; data?: Array<{ id: string; state: { status: string } }> }>(url, "/api/plugin");
+  ok("GET /api/plugin exposes the active Pi RPC bridge", plugins.status === 200 && plugins.body.location?.directory === WORKSPACE && !!plugins.body.data?.some((p) => p.id === "pi-rpc" && p.state.status === "active"));
+
   const agents = await api<{ location?: { directory?: string }; data?: Array<{ id?: string }> }>(url, "/api/agent");
   ok("GET /api/agent {location,data:[Agent]}", agents.status === 200 && Array.isArray(agents.body.data) && agents.body.data.length > 0);
   const firstAgentId = agents.body.data?.[0]?.id;
@@ -191,13 +194,22 @@ async function main(): Promise<void> {
 
   // 2. session create / list / get / message
   console.log("— session create / list / get —");
+  const sessionId = `ses_v2smoke_${Date.now()}`;
   const created = await api<{ data?: { id?: string; location?: { directory?: string }; agent?: string } }>(url, "/api/session", {
     method: "POST",
-    body: JSON.stringify({ title: "v2 smoke" }),
+    body: JSON.stringify({ id: sessionId, title: "v2 smoke" }),
   });
-  const sessionId = created.body.data?.id;
-  ok("POST /api/session {data:Session}", created.status === 200 && typeof sessionId === "string" && created.body.data?.location?.directory === WORKSPACE, JSON.stringify(created.body).slice(0, 200));
-  if (!sessionId) throw new Error("no session id");
+  ok("POST /api/session preserves the client-reserved ID", created.status === 200 && created.body.data?.id === sessionId && created.body.data.location?.directory === WORKSPACE, JSON.stringify(created.body).slice(0, 200));
+  if (created.body.data?.id !== sessionId) {
+    sse.stop();
+    await server.stop();
+    throw new Error("session ID was not honored");
+  }
+  const duplicate = await api<unknown>(url, "/api/session", {
+    method: "POST",
+    body: JSON.stringify({ id: sessionId }),
+  });
+  ok("POST /api/session rejects reuse of a reserved ID", duplicate.status === 409);
 
   const listed = await api<{ data?: Array<{ id?: string }> }>(url, "/api/session");
   ok("GET /api/session lists the new session", listed.status === 200 && (listed.body.data ?? []).some((s) => s.id === sessionId));
@@ -279,12 +291,20 @@ async function main(): Promise<void> {
   const diff = await api<unknown>(url, `/api/session/${encodeURIComponent(sessionId)}/diff`);
   ok("GET /api/session/:id/diff → 501 (optional panel)", diff.status === 501);
 
-  const removed = await api<unknown>(url, `/api/session/${encodeURIComponent(sessionId)}`, { method: "DELETE" });
-  ok("DELETE /api/session/:id → 204", removed.status === 204);
-  const gone = await api<unknown>(url, `/api/session/${encodeURIComponent(sessionId)}`);
-  ok("deleted session returns 404", gone.status === 404);
-
   await server.stop();
+  const restarted = new AdapterServer({ port: 0, host: "127.0.0.1", defaultDirectory: WORKSPACE });
+  await restarted.start();
+  try {
+    const sessionPath = `/api/session/${encodeURIComponent(sessionId)}`;
+    const restored = await api<{ data?: { id?: string; title?: string } }>(restarted.url, sessionPath);
+    ok("client-reserved ID and title survive a restart", restored.status === 200 && restored.body.data?.id === sessionId && restored.body.data.title === "v2 smoke renamed");
+    const removed = await api<unknown>(restarted.url, sessionPath, { method: "DELETE" });
+    ok("DELETE /api/session/:id → 204", removed.status === 204);
+    const gone = await api<unknown>(restarted.url, sessionPath);
+    ok("deleted session returns 404", gone.status === 404);
+  } finally {
+    await restarted.stop();
+  }
 
   console.log(`\n${checks - failures}/${checks} checks passed`);
   if (failures > 0) process.exitCode = 1;

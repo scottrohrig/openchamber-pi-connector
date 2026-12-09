@@ -11,7 +11,8 @@
  *
  * OpenChamber session ids for restored sessions are derived deterministically
  * (`ses_` + md5 of the pi session id) so the same pi session always maps to
- * the same OpenChamber id, even if the registry file is lost.
+ * the same OpenChamber id unless the client reserved one at creation time.
+ * Client-reserved ids are recovered through the registry.
  */
 
 import { createHash } from "node:crypto";
@@ -257,6 +258,7 @@ export function scanPiSessions(directory: string): ScannedSession[] {
 export class SessionStore {
   private readonly file: string;
   private entries: Map<string, SessionRegistryEntry> | undefined;
+  private readonly idsByPiSession = new Map<string, string>();
 
   constructor(stateDir?: string) {
     const dir = stateDir ?? process.env.OCPI_STATE_DIR ?? join(homedir(), ".config", "openchamber-pi-connector");
@@ -276,6 +278,7 @@ export class SessionStore {
             delete v.model;
           }
           this.entries.set(k, v);
+          this.idsByPiSession.set(v.piSessionId, k);
         }
       }
     } catch {
@@ -300,8 +303,17 @@ export class SessionStore {
     return this.load().get(ocSessionId);
   }
 
+  idForPiSession(piSessionId: string): string | undefined {
+    this.load();
+    return this.idsByPiSession.get(piSessionId);
+  }
+
   set(ocSessionId: string, entry: SessionRegistryEntry): void {
-    this.load().set(ocSessionId, entry);
+    const map = this.load();
+    const previous = map.get(ocSessionId);
+    if (previous !== undefined) this.idsByPiSession.delete(previous.piSessionId);
+    map.set(ocSessionId, entry);
+    this.idsByPiSession.set(entry.piSessionId, ocSessionId);
     this.persist();
   }
 
@@ -310,12 +322,16 @@ export class SessionStore {
     const map = this.load();
     const prev = map.get(ocSessionId);
     if (prev === undefined) return;
-    map.set(ocSessionId, { ...prev, ...patch });
-    this.persist();
+    this.set(ocSessionId, { ...prev, ...patch });
   }
 
   remove(ocSessionId: string): void {
-    if (this.load().delete(ocSessionId)) this.persist();
+    const map = this.load();
+    const entry = map.get(ocSessionId);
+    if (entry === undefined) return;
+    map.delete(ocSessionId);
+    this.idsByPiSession.delete(entry.piSessionId);
+    this.persist();
   }
 
   /** Every directory the registry knows about — used to resolve bare session ids. */

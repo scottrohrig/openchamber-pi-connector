@@ -6,6 +6,7 @@
 import { randomUUID } from "node:crypto";
 import { appendFileSync, existsSync, readFileSync, readdirSync, statSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { PiRpcClient } from "./pi-rpc.js";
 import { getAgentName } from "./agent-name.js";
 import { ocIdFor, piSessionDir, piSessionsRootMtime, scanAllPiSessions, scanPiSessions, SessionStore, type ScannedSession } from "./session-store.js";
@@ -28,6 +29,10 @@ import type {
 export const ADAPTER_VERSION = "0.1.0";
 
 export class SessionIdConflictError extends Error {}
+export class SyntheticContextBusyError extends Error {}
+
+const CONTEXT_COMMAND = "ocpi-internal-synthetic";
+const CONTEXT_EXTENSION = fileURLToPath(new URL("../bin/pi-context.js", import.meta.url));
 
 function id(prefix: string): string {
   return `${prefix}_${randomUUID().replaceAll("-", "")}`;
@@ -103,7 +108,7 @@ export class SessionManager {
   }
 
   async create(directory: string, title?: string, parentID?: string, requestedId?: string): Promise<OCSession> {
-    const pi = new PiRpcClient({ cwd: directory });
+    const pi = new PiRpcClient({ cwd: directory, args: ["--extension", CONTEXT_EXTENSION] });
     const state = await pi.command<PiState>({ type: "get_state" });
     if (!state.success || !state.data) {
       await pi.dispose();
@@ -342,6 +347,32 @@ export class SessionManager {
     return true;
   }
 
+  async addSyntheticContext(sessionId: string, item: { id: string; text: string }): Promise<void> {
+    const s = this.get(sessionId);
+    if (!s) throw new Error(`unknown session: ${sessionId}`);
+    if (s.pi === undefined) await this.revive(s);
+    const pi = s.pi;
+    if (!pi) throw new Error(`session cannot be resumed: ${sessionId}`);
+    const commands = await pi.command<{ commands: Array<{ name: string; source: string }> }>({ type: "get_commands" });
+    if (!commands.success || !commands.data?.commands.some((c) => c.name === CONTEXT_COMMAND && c.source === "extension")) {
+      throw new Error("Pi did not load the OpenChamber context extension");
+    }
+    if (s.status.type !== "idle") throw new SyntheticContextBusyError("Wait for the current Pi turn before attaching context");
+    const encoded = Buffer.from(JSON.stringify(item)).toString("base64url");
+    let recorded = false;
+    const record = (ev: Record<string, unknown>) => {
+      const msg = ev.message as { role?: string; customType?: string; details?: { id?: string } } | undefined;
+      if (ev.type === "message_end" && msg?.role === "custom" && msg.customType === "openchamber-synthetic" && msg.details?.id === item.id) recorded = true;
+    };
+    pi.onEvent(record);
+    try {
+      const response = await pi.command({ type: "prompt", message: `/${CONTEXT_COMMAND} ${encoded}` });
+      if (!response.success || !recorded) throw new Error("Pi did not record the attached context");
+    } finally {
+      pi.off("event", record);
+    }
+  }
+
   async prompt(sessionId: string, text: string, model?: OCModelRef, noReply = false, messageID?: string): Promise<void> {
     const s = this.get(sessionId);
     if (!s) throw new Error(`unknown session: ${sessionId}`);
@@ -439,7 +470,7 @@ export class SessionManager {
     const restored = s.restored;
     if (restored === undefined) throw new Error(`session is not restorable: ${s.info.id}`);
     if (!existsSync(restored.piPath)) throw new Error(`pi session file is gone: ${restored.piPath}`);
-    const pi = new PiRpcClient({ cwd: s.info.directory, args: ["--session", restored.piPath] });
+    const pi = new PiRpcClient({ cwd: s.info.directory, args: ["--extension", CONTEXT_EXTENSION, "--session", restored.piPath] });
     const state = await pi.command<PiState>({ type: "get_state" });
     if (!state.success || !state.data) {
       await pi.dispose();

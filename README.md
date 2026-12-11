@@ -113,6 +113,12 @@ OPENCHAMBER_DATA_DIR=~/.config/openchamber-pi openchamber serve --port 57124
 
 Requires: Node.js 22+, the `pi` CLI on PATH (`npm i -g @earendil-works/pi-coding-agent`).
 
+OpenChamber can attach context before a prompt through the v2 synthetic-message
+endpoint. The connector loads `bin/pi-context.js` in its Pi RPC sessions to
+record that context without starting a separate turn. This supports idle
+sessions and `resume: false`; starting a turn from the context itself is not
+supported.
+
 Debug logging: set `OCPI_DEBUG=1` (writes HTTP requests and pi events to
 `/tmp/openchamber-pi-debug.log`, override with `OCPI_DEBUG_LOG`).
 

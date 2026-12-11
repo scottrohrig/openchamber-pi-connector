@@ -223,12 +223,20 @@ async function main(): Promise<void> {
   const form0 = await api<{ data?: unknown[] }>(url, `/api/session/${encodeURIComponent(sessionId)}/form`);
   ok("GET /api/session/:id/form {data:[]}", form0.status === 200 && Array.isArray(form0.body.data) && form0.body.data.length === 0);
 
+  const context = await api<{ data?: { id?: string; type?: string } }>(url, `/api/session/${encodeURIComponent(sessionId)}/synthetic`, {
+    method: "POST",
+    body: JSON.stringify({ id: "msg_v2smoke_context", text: "The verification token for the next prompt is V2-SMOKE-OK.", resume: false }),
+  });
+  ok("POST /synthetic attaches context and honors the client ID", context.status === 200 && context.body.data?.id === "msg_v2smoke_context" && context.body.data.type === "synthetic", JSON.stringify(context.body));
+  const idleAfterContext = await api<{ data?: Record<string, unknown> }>(url, "/api/session/active");
+  ok("attaching synthetic context does not start a Pi turn", idleAfterContext.body.data?.[sessionId] === undefined);
+
   // 3. prompt + streaming events
   console.log("— prompt + /api/event streaming —");
   const clientMessageId = `msg_v2smoke${Date.now()}`;
   const prompt = await api<{ data?: { id?: string; type?: string; sessionID?: string } }>(url, `/api/session/${encodeURIComponent(sessionId)}/prompt`, {
     method: "POST",
-    body: JSON.stringify({ id: clientMessageId, text: "Reply with exactly: V2-SMOKE-OK", delivery: "steer" }),
+    body: JSON.stringify({ id: clientMessageId, text: "Reply with exactly the verification token from the attached context. Do not use tools.", delivery: "steer" }),
   });
   ok("POST /api/session/:id/prompt {data:UserMessage}", prompt.status === 200 && prompt.body.data?.id === clientMessageId && prompt.body.data?.type === "user", JSON.stringify(prompt.body).slice(0, 200));
 

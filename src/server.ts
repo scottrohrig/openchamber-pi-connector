@@ -7,7 +7,7 @@ import { randomUUID } from "node:crypto";
 import { appendFileSync } from "node:fs";
 import { execFile } from "node:child_process";
 import { homedir, tmpdir } from "node:os";
-import { SessionIdConflictError, SessionManager } from "./sessions.js";
+import { SessionIdConflictError, SessionManager, SyntheticContextBusyError } from "./sessions.js";
 import { getAgentName, getExposedAgentNames } from "./agent-name.js";
 import { loadCatalog, type Catalog } from "./catalog.js";
 import {
@@ -686,6 +686,41 @@ export class AdapterServer {
           if (order !== "asc") messages = messages.reverse(); // v2 default is newest-first
           if (limit !== undefined) messages = messages.slice(0, limit);
           this.json(res, 200, { data: messages, cursor: { previous: null, next: null } });
+          return;
+        }
+        case "POST /synthetic": {
+          const body = (await this.body(req)) as {
+            id?: string | null;
+            text?: string;
+            description?: string | null;
+            metadata?: Record<string, unknown>;
+            delivery?: string;
+            resume?: boolean;
+          };
+          if (typeof body?.text !== "string" || !body.text.trim()) {
+            this.json(res, 400, { name: "InvalidRequestError", data: { message: "synthetic context requires text" } });
+            return;
+          }
+          if (body.resume === true) {
+            this.json(res, 501, { name: "NotImplemented", data: { message: "Synthetic context cannot start a Pi turn" } });
+            return;
+          }
+          const contextId = typeof body.id === "string" && body.id !== "" ? body.id : `msg_${randomUUID().replaceAll("-", "")}`;
+          try {
+            await this.sessions.addSyntheticContext(sessionId, { id: contextId, text: body.text });
+          } catch (err) {
+            if (!(err instanceof SyntheticContextBusyError)) throw err;
+            this.json(res, 409, { name: "ConflictError", data: { message: err.message } });
+            return;
+          }
+          this.json(res, 200, { data: {
+            id: contextId,
+            sessionID: sessionId,
+            time: { created: Date.now() },
+            type: "synthetic",
+            delivery: body.delivery === "queue" ? "queue" : "steer",
+            payload: { text: body.text, description: body.description ?? undefined, metadata: body.metadata },
+          } });
           return;
         }
         case "POST /prompt": {

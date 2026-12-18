@@ -47,10 +47,11 @@ your main OpenChamber setup untouched.
 | 1.24.x (API v1) | v1 smoke test |
 | 2.0.4 (API v2) | original v2 target; default version handshake |
 | 2.9.1 (web, Pi RPC) | experimental; browser-tested for new sessions, live replies, tool calls, and history on reload |
+| 2.10.2 (web, Pi RPC, connector `19cc8d6`) | staged: Sorted chat, attached context, tool result, reopened/reloaded history, and real-Pi restart smoke passed |
 | other versions | not tested |
 
-For an isolated **2.9.1** web instance, build the connector and install an exact
-`@openchamber/web@2.9.1` (Node.js 24.14+). From the connector checkout:
+For an isolated **2.10.2** web instance, build the connector and install an exact
+`@openchamber/web@2.10.2` (Node.js 24.14+). From the connector checkout:
 
 ```bash
 profile=$(mktemp -d)
@@ -64,7 +65,9 @@ OCPI_OPENCODE_COMPAT_VERSION=2.2.4 \
 
 `2.2.4` satisfies OpenChamber's managed-backend version check; it is not an
 OpenCode installation or a claim of complete API parity. OpenChamber may show
-an OpenCode update prompt; do not use it to upgrade this adapter. OpenCode
+an OpenCode update prompt; do not use it to upgrade this adapter. In 2.10.2,
+disable **Show OpenCode update notifications** in the Pi profile's OpenCode CLI
+settings. This hides the CLI prompt without hiding OpenChamber updates. OpenCode
 plugin management, inbox, and other optional panels are not covered by this
 compatibility target. The profile and connector registry above are separate
 from your live service; Pi still uses its normal configuration.

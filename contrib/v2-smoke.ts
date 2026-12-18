@@ -13,12 +13,16 @@
  * (OCMC_MCODE_BINARY / OCPI_PI_BINARY).
  */
 
-import { mkdtempSync } from "node:fs";
+import { mkdirSync, mkdtempSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AdapterServer } from "../src/server.js";
 
-const WORKSPACE = mkdtempSync(join(tmpdir(), "oc-v2-smoke-"));
+const root = mkdtempSync(join(tmpdir(), "oc-v2-smoke-"));
+// OpenChamber may open a project via a symlink; Pi records its physical cwd.
+mkdirSync(join(root, "project"));
+const WORKSPACE = join(root, "linked-project");
+symlinkSync("project", WORKSPACE, "dir");
 process.env.OCMC_STATE_FILE = join(WORKSPACE, "adapter-state.json");
 process.env.OCPI_STATE_DIR = join(WORKSPACE, "pi-state");
 process.env.OCMC_TURN_TIMEOUT = process.env.OCMC_TURN_TIMEOUT ?? "240s";
@@ -267,7 +271,7 @@ async function main(): Promise<void> {
   const deadline = Date.now() + 90_000;
   type HistoryMessage = { type?: string; finish?: string; content?: Array<{ type?: string; text?: string }> };
   const historyPath = `/api/session/${encodeURIComponent(sessionId)}/message?order=asc`;
-  const finalAnswer = (messages: HistoryMessage[] | undefined) => messages?.find((m) => m.type === "assistant" && assistantText(m).includes("V2-SMOKE-OK"));
+  const finalAnswer = (messages: HistoryMessage[] | undefined) => Array.isArray(messages) ? messages.find((m) => m.type === "assistant" && assistantText(m).includes("V2-SMOKE-OK")) : undefined;
   let answer: HistoryMessage | undefined;
   while (Date.now() < deadline) {
     const res = await api<{ data?: HistoryMessage[] }>(url, historyPath);

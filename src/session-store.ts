@@ -24,6 +24,7 @@ import {
   readFileSync,
   readSync,
   readdirSync,
+  realpathSync,
   renameSync,
   statSync,
   writeFileSync,
@@ -31,9 +32,14 @@ import {
 import { homedir } from "node:os";
 import { join } from "node:path";
 
+// Pi uses the child process's physical cwd, not the alias OpenChamber opened.
+function physicalDirectory(directory: string): string {
+  try { return realpathSync(directory); } catch { return directory; }
+}
+
 /** pi's session directory for a given cwd (see pi docs/session-format.md). */
 export function piSessionDir(cwd: string): string {
-  const sanitized = cwd.replace(/^[/\\]+/, "").replace(/[\\/:\u0000]/g, "-");
+  const sanitized = physicalDirectory(cwd).replace(/^[/\\]+/, "").replace(/[\\/:\u0000]/g, "-");
   return join(homedir(), ".pi", "agent", "sessions", `--${sanitized}--`);
 }
 
@@ -146,12 +152,12 @@ function buildScanned(piPath: string, directory: string, head: string, header: S
   };
 }
 
-function scanOne(piPath: string, directory: string): ScannedSession | undefined {
+function scanOne(piPath: string, directory: string, physical: string): ScannedSession | undefined {
   const head = readHead(piPath);
   const header = parseSessionHeader(head);
   if (header === undefined) return undefined;
   // The directory-name sanitization is lossy; the header cwd is authoritative.
-  if (typeof header.cwd === "string" && header.cwd !== directory) return undefined;
+  if (typeof header.cwd === "string" && header.cwd !== directory && header.cwd !== physical) return undefined;
   return buildScanned(piPath, directory, head, header);
 }
 
@@ -238,10 +244,11 @@ export function scanPiSessions(directory: string): ScannedSession[] {
   const dir = piSessionDir(directory);
   if (!existsSync(dir)) return [];
   const out: ScannedSession[] = [];
+  const physical = physicalDirectory(directory);
   for (const name of readdirSync(dir)) {
     if (!name.endsWith(".jsonl")) continue;
     try {
-      const scanned = scanOne(join(dir, name), directory);
+      const scanned = scanOne(join(dir, name), directory, physical);
       if (scanned !== undefined) out.push(scanned);
     } catch {
       /* unreadable file — skip it, never take the server down */
